@@ -11,15 +11,25 @@ android {
         applicationId 'com.tooxtox.cafuc'
         minSdk 24
         targetSdk 34
-        versionCode 15
-        versionName '1.0.4'
+        versionCode 16
+        versionName '1.0.5'
+        manifestPlaceholders = [appLabel: '飞院教务']
     }
 
     buildTypes {
         debug { minifyEnabled false }
+        // Separate package for testing without uninstalling the existing formal app.
+        weektest {
+            initWith debug
+            applicationIdSuffix '.weektest'
+            versionNameSuffix '-weektest'
+            manifestPlaceholders = [appLabel: '飞院教务·课表测试']
+        }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            debuggable false
+            // Production signing is deliberately external. See scripts/Sign-Release.ps1:
+            // the per-app key and DPAPI-protected password never enter Gradle or Git.
         }
     }
 

@@ -101,6 +101,9 @@ class MainActivity : Activity() {
     // 否则 Cookie/SSO 会话可能落在另一个域名（例如带/不带 -s 或带/不带 8118 端口）。
     private var activeJwptBase = ""
     private var selectedPlanTerm: String? = null
+    private var selectedTimetableWeek: Int? = null
+    private var timetableWeekend = false
+    private var timetablePreviewMode = false
     private var calendarImportTerm: String? = null
 
     private val navButtons = mutableMapOf<String, TextView>()
@@ -481,6 +484,7 @@ class MainActivity : Activity() {
     // ---------- 账号表单 ----------
 
     private fun showCredentialForm(firstTime: Boolean) {
+        timetablePreviewMode = false
         formOpen = true
         showWebView(false)
         val inner = scrollContent()
@@ -531,6 +535,15 @@ class MainActivity : Activity() {
             }
             loggedIn = false; lastAutoFillAt = 0
             startAutoLogin(force = true)
+        }
+        if (packageName.endsWith(".weektest")) {
+            addButton(inner, "先体验新课表（虚构示例）", false) {
+                timetablePreviewMode = true
+                selectedTimetableWeek = null
+                timetableWeekend = false
+                switchTab("timetable")
+                setStatus("虚构示例 · 不连接学校、不保存示例数据")
+            }
         }
         setStatus("请填写学号和密码，然后点击「保存并登录」；保存后会打开学校官网。")
     }
@@ -1640,8 +1653,10 @@ class MainActivity : Activity() {
     // ---------- 自绘页面 ----------
 
     private fun switchTab(tab: String) {
+        if (tab != "timetable") timetablePreviewMode = false
         if (currentTab != tab) {
             selectedGradeTerm = null; showExamHistory = false; selectedPlanTerm = null
+            selectedTimetableWeek = null; timetableWeekend = false
         }
         formOpen = false
         currentTab = tab
@@ -1844,184 +1859,261 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 课表自绘：不依赖通用表头标注（真机曾把课程标成「学年：」）。
-     * 直接识别星期/节次/课程单元格，解析课程名★周数/校区/上课地点/教师字段；
-     * 兼容列表式（星期|节次|课表信息）与网格式（节次行 × 星期列）两种正方布局。
+     * 1.0.5: five weekdays in view, horizontal scroll to the weekend, an actual
+     * period grid, individual course spans and explicit overlap/week status.
+     * Read the same local cache; no changes to login/query/credential storage.
      */
     private fun renderTimetable() {
         val inner = scrollContent()
-        pageHead(inner, "课表", "内置校历：9月1日所在周 / 3月1日所在周为第1周，按本机日期自动计算")
-        card(inner, "数据状态", cacheTimeText("timetable"))
-        val snapshot = cached("timetable")
-        val tables = snapshot?.optJSONArray("tables")
-        var bestRows: List<List<String>> = emptyList()
-        var bestCourses = 0
-        val allRows = mutableListOf<List<String>>()
-        if (tables != null) for (i in 0 until tables.length()) {
-            val t = tables.optJSONObject(i) ?: continue
-            if (t.optString("cls").contains("htable") ||
-                t.optString("cls").contains("pager")) continue
-            val rows = tableRows(t).filter { !isJunkRow(it) }
-            allRows.addAll(rows)
-            val n = rows.sumOf { r -> r.count { it.contains("上课地点") || it.contains("周数") } }
-            if (n > bestCourses) { bestCourses = n; bestRows = rows }
-        }
-        val weekdayRe = Regex("(星期|周)[一二三四五六日天]")
-        val sectionRe = Regex("""^(?:第\s*)?\d{1,2}(?:\s*[-~～至、,，]\s*\d{1,2})?\s*节?(?:\s*[（(]?.*[:：].*)?$""")
-        val weekdayByCol = mutableMapOf<Int, String>()
-        var headerIdx = -1
-        for ((idx, r) in bestRows.withIndex()) {
-            val hits = r.withIndex().filter { weekdayRe.containsMatchIn(it.value) }
-            if (hits.size >= 3) {
-                headerIdx = idx
-                hits.forEach { weekdayByCol[it.index] = weekdayRe.find(it.value)!!.value }
-                break
-            }
-            if (r.any { it.contains("节次") } && r.any { it.contains("课表信息") || it.contains("星期") }) {
-                headerIdx = idx; break
+        inner.setPadding(dp(6), dp(10), dp(6), dp(24))
+        val snapshot = if (timetablePreviewMode) null else cached("timetable")
+        val rawTables = snapshot?.optJSONArray("tables")
+        val tables = mutableListOf<List<List<String>>>()
+        if (rawTables != null) for (i in 0 until rawTables.length()) {
+            val table = rawTables.optJSONObject(i) ?: continue
+            val cls = table.optString("cls")
+            if (!cls.contains("htable") && !cls.contains("pager")) {
+                tables.add(tableRows(table).filter { !isJunkRow(it) })
             }
         }
-        data class Entry(val weekday: String, val section: String, val course: String)
-        val entries = mutableListOf<Entry>()
-        for ((idx, r) in bestRows.withIndex()) {
-            if (idx == headerIdx) continue
-            if (r.any { it == "节次" || it == "课表信息" }) continue
-            val weekdayCell = r.firstOrNull { weekdayRe.matches(it.trim()) }
-                ?: r.firstOrNull { weekdayRe.containsMatchIn(it) && it.length <= 4 }
-            val sectionCell = r.firstOrNull { !it.contains("周数") && !it.contains("上课地点") && sectionRe.matches(it.trim()) }
-            for ((col, cell) in r.withIndex()) {
-                if (!cell.contains("上课地点") && !cell.contains("周数")) continue
-                val weekday = weekdayByCol[col] ?: weekdayCell?.let { weekdayRe.find(it)?.value } ?: ""
-                for (course in cell.lines().filter { it.isNotBlank() }) {
-                    val section = sectionCell?.trim()
-                        ?: Regex("""[（(](\d{1,2}(?:-\d{1,2})?)节[）)]""").find(course)?.groupValues?.get(1).orEmpty()
-                    entries.add(Entry(weekday, section, course))
-                }
-            }
-        }
-        val uniq = entries.distinctBy { it.weekday + it.section + it.course }
-        if (uniq.isEmpty()) {
-            renderFallback(inner, "timetable", "课表", featureUrl("timetable")); return
-        }
-        fun weekdayOrder(w: String) = "一二三四五六日".indexOfFirst { w.replace('天', '日').endsWith(it) }
-        fun sectionOrder(sec: String) = Regex("\\d+").find(sec)?.value?.toIntOrNull() ?: 99
-        fun field(text: String, label: String): String? =
-            Regex(label + "[:：]\\s*(.+?)(?=(周数|校区|上课地点|教师|教学班组成)[:：]|$)")
-                .find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
-
         val today = Calendar.getInstance()
-        val todayIdx = SchoolClock.day(today)
         val builtIn = SchoolClock.builtinSemester(today)
         val term = builtIn.key
         val overrideStart = parseSavedDate(settingsPrefs.getString("cal_start_$term", ""))
             ?: parseSavedDate(settingsPrefs.getString("start_$term", ""))
         val semester = if (overrideStart != null) SchoolClock.overrideSemester(builtIn, overrideStart, today) else builtIn
-        val fetched = cachePrefs.getLong("time_timetable", 0)
-        val snapshotTerm = SchoolClock.gradeKey(snapshot?.optString("year").orEmpty(), snapshot?.optString("semester").orEmpty())
-        if ((snapshotTerm != "?" && snapshotTerm != term) || (snapshotTerm == "?" && fetched > 0 &&
-                SchoolClock.builtinSemester(Calendar.getInstance().apply { timeInMillis = fetched }).key != term)) {
-            card(inner, "课表不是本学期的数据", "当前是 ${semester.label}。请点下方刷新，拉取本学期课表。")
-            addRefreshButton(inner, "timetable"); return
-        }
+        val courses = if (timetablePreviewMode) previewTimetable(semester.week.coerceIn(1,53)) else TimetableData.best(tables)
+        // The current week is always the initial choice. Swapping weeks never changes the school calendar.
+        val weekLimit = maxOf(20, semester.week, courses.flatMap { it.weeks }.maxOrNull() ?: 1).coerceIn(1, 53)
+        val week = (selectedTimetableWeek ?: semester.week).coerceIn(1, weekLimit)
+        val dates = TimetableData.dates(semester.termStart, week)
+        val isCurrent = week == semester.week
+        val todayIndex = SchoolClock.day(today).takeIf { isCurrent }
 
-        // 节次时间优先级：手动设置 > 教务课表页提取 > 本机保存 > 内置默认。
         val savedBells = parseBellConfig(settingsPrefs.getString("bell_sections", null))
-        val manualBells = settingsPrefs.getBoolean("bell_manual", false)
-        val extractedBells = SchoolClock.extractSectionTimes(allRows, snapshot?.optString("text").orEmpty())
-        var bells = savedBells ?: Config.DEFAULT_SECTION_TIMES
-        var bellSource = settingsPrefs.getString("bell_source", "")
-        if (extractedBells.isNotEmpty() && !manualBells) {
-            bells = (1..12).map { n ->
-                extractedBells[n] ?: bells.getOrNull(n - 1) ?: Config.DEFAULT_SECTION_TIMES[n - 1]
-            }
-            bellSource = "extracted"
-            settingsPrefs.edit().putString("bell_sections", encodeBellConfig(bells))
-                .putString("bell_source", bellSource).apply()
+        val manualBells = settingsPrefs.getBoolean("bell_manual", false) ||
+            settingsPrefs.getString("bell_source", "") == "manual"
+        val extractedBells = SchoolClock.extractSectionTimes(tables.flatten(), snapshot?.optString("text").orEmpty())
+        val bells = TimetableData.bells(savedBells, manualBells, extractedBells)
+        val bellSource = when {
+            manualBells -> "手动设置"
+            (9..12).any { it in extractedBells } -> "新默认时间 · 晚课参考教务"
+            else -> "新默认时间"
         }
-        val bellSourceText = when {
-            bellSource == "extracted" -> if (extractedBells.isNotEmpty()) "教务课表页提取" else "本机保存（曾从教务提取）"
-            bellSource == "manual" -> "手动设置"
-            savedBells == null -> "内置默认（待真机核对）"
-            else -> "本机保存"
-        }
-        val bellCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(UiPalette.CARD, 16, UiPalette.BORDER)
-            setPadding(dp(16), dp(13), dp(16), dp(13))
-        }
-        bellCard.addView(TextView(this).apply {
-            text = "节次时间 · $bellSourceText"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiPalette.TEXT)
-        })
-        bellCard.addView(TextView(this).apply {
-            text = bells.chunked(4).mapIndexed { block, group ->
-                group.mapIndexed { j, p -> "第${block * 4 + j + 1}节 ${p.first}-${p.second}" }
-                    .joinToString("  ")
-            }.joinToString("\n")
-            textSize = 11f; setTextColor(UiPalette.MUTED)
-            setPadding(0, dp(6), 0, dp(8))
-        })
-        val bellRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bellRow.addView(appButton("编辑节次时间", false) { showBellTimeDialog(bells) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        bellRow.addView(appButton("查看教务课表", false) {
-            showWebView(true); webView.loadUrl(featureUrl("timetable"))
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
-        bellCard.addView(bellRow)
-        inner.addView(bellCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(11) })
 
-        val weekNames = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
-        card(inner, "当前第 ${semester.week} 周 · ${weekNames[todayIdx]}",
-            "${semester.label} · 本机 ${nowText()}" +
-                if (semester.overridden) " · 已手动校准第1周" else " · 内置校历")
-        addButton(inner, "手动校准当前周 / 导入校历", false) {
-            showWeekCalibrationDialog(semester)
-        }
-        if (semester.overridden) addButton(inner, "恢复内置校历", false) {
-            settingsPrefs.edit().remove("cal_start_${term}").apply()
+        fun chooseWeek(n: Int) {
+            selectedTimetableWeek = n.coerceIn(1, weekLimit)
             renderTimetable()
         }
-
-        data class Next(val e: Entry, val weeks: List<Int>, val dayIdx: Int) { val week get() = weeks.first() }
-        val remaining = mutableListOf<Next>()
-        val ends = bells.mapNotNull { SchoolClock.minutes(it.second) }
-        var unknown = 0
-        for (e in uniq) {
-            val weeks = SchoolClock.weeks(field(e.course, "周数").orEmpty())
-            val day = weekdayOrder(e.weekday)
-            val end = SchoolClock.endMinute(e.section, ends)
-            if (weeks.isEmpty() || day < 0) { unknown++; continue }
-            if (end == null && day == todayIdx && semester.week in weeks) unknown++
-            val left = SchoolClock.remaining(weeks, semester.week, day, end, today)
-            if (left.isNotEmpty()) remaining.add(Next(e, left, day))
+        fun control(label: String, color: Int = UiPalette.TEXT, active: Boolean = false,
+                    action: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(color)
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(if (active) UiPalette.PRIMARY_LIGHT else UiPalette.CARD, 10, UiPalette.BORDER)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            minHeight = dp(38)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
         }
-        card(inner, "还需要上的课 ${remaining.sumOf { it.weeks.size }} 次",
-            "只显示本学期尚未结束的课次；网页没有可识别周次的课程会在下方提示")
-        if (unknown > 0) card(inner, "$unknown 项课程时间/周次待核对",
-            "可能是周次格式或节次时间未被识别，请核对教务课表或手动编辑节次时间。")
-        for (n in remaining.sortedWith(compareBy({ it.week }, { it.dayIdx }, { sectionOrder(it.e.section) }))) {
-            val e = n.e
-            val name = e.course.substringBefore("★").substringBefore("周数").trim().ifEmpty { "课程" }
-            val range = sectionRange(e.section, bells)
-            val body = listOfNotNull(
-                "剩余周次：${n.weeks.joinToString("、")}",
-                range?.let { "上课时间：第${e.section.ifEmpty { "?" }}节 ${it.first}-${it.second}" },
-                field(e.course, "上课地点")?.let { "地点：$it" },
-                field(e.course, "教师")?.let { "教师：$it" },
-                field(e.course, "校区")?.let { "校区：$it" }
-            ).joinToString("\n").ifEmpty { e.course }
-            val date = (today.clone() as Calendar).apply {
-                add(Calendar.DAY_OF_MONTH, (n.week - semester.week) * 7 + n.dayIdx - todayIdx)
+
+        val weekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), 0)
+        }
+        weekRow.addView(TextView(this).apply {
+            text = "课表"; textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiPalette.TEXT)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        fun addWeekControl(v: View) {
+            weekRow.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
+        }
+        addWeekControl(control("‹") { chooseWeek(week - 1) }.apply {
+            contentDescription = "上一周"; isEnabled = week > 1; alpha = if (isEnabled) 1f else .4f
+        })
+        addWeekControl(control("第${week}周 ▾", UiPalette.PRIMARY, true) {
+            val format = SimpleDateFormat("M/d", Locale.CHINA)
+            val options = (1..weekLimit).map { n ->
+                val dayList = TimetableData.dates(semester.termStart, n)
+                "第${n}周  ${format.format(dayList.first().time)} – ${format.format(dayList.last().time)}" +
+                    if (n == semester.week) "  · 本周" else ""
+            }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("选择教学周")
+                .setSingleChoiceItems(options, week - 1) { dialog, which ->
+                    dialog.dismiss(); chooseWeek(which + 1)
+                }.setNegativeButton("取消", null).show()
+        })
+        addWeekControl(control("›") { chooseWeek(week + 1) }.apply {
+            contentDescription = "下一周"; isEnabled = week < weekLimit; alpha = if (isEnabled) 1f else .4f
+        })
+        addWeekControl(control("本周", UiPalette.PRIMARY, isCurrent) {
+            selectedTimetableWeek = null; renderTimetable()
+        })
+        inner.addView(weekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(5) })
+
+        val weekMeta = TextView(this).apply {
+            text = if (timetablePreviewMode) "虚构示例 · 不含个人资料" else semester.label + " · " + cacheTimeText("timetable") +
+                (if (semester.overridden) " · 已校准" else "") + if (loggedIn) "" else " · 本地缓存"
+            textSize = 11f; setTextColor(UiPalette.MUTED); setPadding(dp(4), 0, dp(4), dp(5))
+        }
+        inner.addView(weekMeta)
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        actionRow.addView(TextView(this).apply {
+            val counts = courses.count { it.day in 0..6 && it.span != null && it.status(week) == TimetableData.Status.CURRENT }
+            text = "${counts} 门课程安排 · $bellSource"
+            textSize = 11f; setTextColor(UiPalette.MUTED); setPadding(dp(4), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actionRow.addView(control("时间 / 校历", UiPalette.PRIMARY) {
+            showTimetableOptions(semester, bells)
+        })
+        var grid: TimetableGrid? = null
+        val weekendButton = control(if (timetableWeekend) "← 工作日" else "周末 →", UiPalette.PRIMARY) {
+            grid?.let { it.showWeekend(!it.isWeekendVisible()) }
+        }
+        actionRow.addView(weekendButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
+        inner.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        val fetched = cachePrefs.getLong("time_timetable", 0)
+        val snapshotTerm = SchoolClock.gradeKey(snapshot?.optString("year").orEmpty(), snapshot?.optString("semester").orEmpty())
+        if (!timetablePreviewMode && ((snapshotTerm != "?" && snapshotTerm != term) || (snapshotTerm == "?" && fetched > 0 &&
+                SchoolClock.builtinSemester(Calendar.getInstance().apply { timeInMillis = fetched }).key != term))) {
+            weekendButton.visibility = View.GONE
+            card(inner, "课表不是本学期的数据", "当前是 ${semester.label}。请刷新以获取本学期课表。")
+            addRefreshButton(inner, "timetable")
+            return
+        }
+        val placed = courses.filter { it.day in 0..6 && it.span != null }
+        val unplaced = courses.filterNot { it.day in 0..6 && it.span != null }
+        if (courses.isEmpty()) {
+            weekendButton.visibility = View.GONE
+            renderFallback(inner, "timetable", "课表", featureUrl("timetable"))
+            return
+        }
+        val available = (contentArea.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) -
+            inner.paddingLeft - inner.paddingRight
+        grid = TimetableGrid(this, placed, week, dates, todayIndex, bells, available, timetableWeekend,
+            onCourse = { cluster -> showCourseDetails(cluster, week, dates, bells) },
+            onWeekendVisible = { visible ->
+                timetableWeekend = visible
+                weekendButton.text = if (visible) "← 工作日" else "周末 →"
+            })
+        inner.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT))
+        inner.addView(TextView(this).apply {
+            text = "彩色：本周课程    灰色：非本周 / 周次待核对    ·    点按查看详情"
+            textSize = 10.5f; setTextColor(UiPalette.MUTED)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        })
+        if (timetablePreviewMode) {
+            addButton(inner, "退出示例，绑定账号", false) {
+                timetablePreviewMode = false
+                showCredentialForm(firstTime = true)
             }
-            val whenText = SimpleDateFormat("MM-dd", Locale.CHINA).format(date.time) + " 第${n.week}周 "
-            val title = whenText + listOf(e.weekday,
-                e.section.takeIf { it.isNotEmpty() }?.let { if (it.contains("节")) it else "$it 节" }, name)
-                .filterNotNull().filter { it.isNotEmpty() }.joinToString(" ")
-            card(inner, title, body)
+            return
+        }
+        if (unplaced.isNotEmpty()) {
+            clickableCard(inner, "${unplaced.size} 项课程的星期或节次未识别", "点按查看原始课程信息，不会擅自安排到错误时间。") {
+                AlertDialog.Builder(this).setTitle("待核对的课程")
+                    .setMessage(unplaced.joinToString("\n\n") { it.raw }).setPositiveButton("关闭", null).show()
+            }
+        }
+
+        // Preserve the useful prior remaining-lessons calculation, now kept out of the grid.
+        data class Next(val course: TimetableData.Course, val weeks: List<Int>)
+        val remaining = placed.mapNotNull { e ->
+            val end = e.span?.last?.let { bells.getOrNull(it - 1) }?.second?.let(SchoolClock::minutes)
+            val left = SchoolClock.remaining(e.weeks, semester.week, e.day, end, today)
+            left.takeIf { it.isNotEmpty() }?.let { Next(e, it) }
+        }.sortedWith(compareBy({ it.weeks.first() }, { it.course.day }, { it.course.span!!.first }))
+        clickableCard(inner, "还需要上的课 ${remaining.sumOf { it.weeks.size }} 次",
+            "按当前教学周和节次时间计算 · 点按查看列表") {
+            val fmt = SimpleDateFormat("MM-dd", Locale.CHINA)
+            val body = remaining.joinToString("\n\n") { next ->
+                val e = next.course
+                val date = TimetableData.dates(semester.termStart, next.weeks.first())[e.day]
+                "${fmt.format(date.time)}  第${next.weeks.first()}周  ${dayLabel(e.day)}  ${e.span!!.label}\n${e.name}" +
+                    "\n剩余周次：${next.weeks.joinToString("、")}" +
+                    if (e.room.isBlank()) "" else " · ${e.room}"
+            }.ifBlank { "本学期暂无已识别的剩余课次。" }
+            AlertDialog.Builder(this).setTitle("剩余课次").setMessage(body).setPositiveButton("关闭", null).show()
+        }
+        addButton(inner, "查看教务课表", false) {
+            showWebView(true); webView.loadUrl(featureUrl("timetable"))
         }
         addRefreshButton(inner, "timetable")
+    }
+
+    /** The fixture asset is packaged only in src/weektest, never the release APK. */
+    private fun previewTimetable(current: Int): List<TimetableData.Course> {
+        if (!packageName.endsWith(".weektest")) return emptyList()
+        val other = if (current > 1) current - 1 else current + 1
+        return runCatching {
+            val raw = assets.open("weektest-timetable.json").bufferedReader().use { it.readText() }
+                .replace("@CURRENT@", current.toString()).replace("@OTHER@", other.toString())
+            val array = JSONArray(raw)
+            TimetableData.parse((0 until array.length()).map { i ->
+                val row = array.getJSONArray(i)
+                (0 until row.length()).map { col -> row.getString(col) }
+            })
+        }.getOrDefault(emptyList())
+    }
+    private fun dayLabel(day: Int) = listOf("星期一","星期二","星期三","星期四","星期五","星期六","星期日")
+        .getOrElse(day) { "星期待核对" }
+
+    private fun showCourseDetails(cluster: TimetableData.Cluster, week: Int, dates: List<Calendar>,
+                                  bells: List<Pair<String, String>>) {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+        val list = cluster.courses.sortedWith(compareBy({ it.status(week) != TimetableData.Status.CURRENT },
+            { it.span?.first }, { it.name }))
+        val detail = list.joinToString("\n\n") { e ->
+            val span = e.span
+            val range = span?.let { bells.getOrNull(it.first - 1)?.first to bells.getOrNull(it.last - 1)?.second }
+            listOfNotNull(
+                e.name,
+                "${dayLabel(e.day)}  ${span?.label ?: "节次待核对"}" +
+                    if (range?.first != null && range.second != null) "  ${range.first}–${range.second}" else "",
+                if (e.status(week) == TimetableData.Status.CURRENT) "第${week}周 · ${fmt.format(dates[e.day].time)}"
+                else if (e.status(week) == TimetableData.Status.OTHER) "非本周 · 第${week}周不上此课"
+                else "周次待核对",
+                "上课周次：${e.weekText.ifBlank { "未识别" }}",
+                e.room.takeIf { it.isNotBlank() }?.let { "地点：$it" },
+                e.teacher.takeIf { it.isNotBlank() }?.let { "教师：$it" },
+                e.campus.takeIf { it.isNotBlank() }?.let { "校区：$it" }
+            ).joinToString("\n")
+        }
+        AlertDialog.Builder(this).setTitle(if (list.size > 1) "重叠课程 · ${list.size} 门" else "课程详情")
+            .setMessage(detail).setPositiveButton("关闭", null).show()
+    }
+
+    private fun showTimetableOptions(semester: SchoolClock.SemesterInfo, bells: List<Pair<String, String>>) {
+        val actions = mutableListOf("编辑节次时间", "恢复最新默认节次时间", "手动校准当前周 / 导入校历")
+        if (semester.overridden) actions.add("恢复内置校历")
+        AlertDialog.Builder(this).setTitle("课程时间与校历")
+            .setItems(actions.toTypedArray()) { _, index ->
+                when (actions[index]) {
+                    "编辑节次时间" -> showBellTimeDialog(bells)
+                    "恢复最新默认节次时间" -> AlertDialog.Builder(this)
+                        .setTitle("恢复默认时间？").setMessage("将清除你手动设置的节次时间，恢复最新的内置作息表。")
+                        .setNegativeButton("取消", null).setPositiveButton("恢复") { _, _ ->
+                            settingsPrefs.edit().remove("bell_sections").remove("bell_manual").remove("bell_source").apply()
+                            renderTimetable()
+                        }.show()
+                    "手动校准当前周 / 导入校历" -> showWeekCalibrationDialog(semester)
+                    "恢复内置校历" -> {
+                        settingsPrefs.edit().remove("cal_start_${semester.key}").remove("start_${semester.key}").apply()
+                        selectedTimetableWeek = null
+                        renderTimetable()
+                    }
+                }
+            }.setNegativeButton("关闭", null).show()
     }
 
     private fun parseSavedDate(value: String?): Long? {
@@ -2035,11 +2127,13 @@ class MainActivity : Activity() {
         if (raw.isNullOrBlank()) return null
         return runCatching {
             val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { i ->
-                val row = array.optJSONArray(i) ?: return@mapNotNull null
+            (0 until 12).map { i ->
+                val fallback = Config.DEFAULT_SECTION_TIMES[i]
+                val row = array.optJSONArray(i) ?: return@map fallback
                 val a = row.optString(0); val b = row.optString(1)
-                if (SchoolClock.minutes(a) == null || SchoolClock.minutes(b) == null) null else a to b
-            }.takeIf { it.isNotEmpty() }
+                val sm = SchoolClock.minutes(a); val em = SchoolClock.minutes(b)
+                if (sm == null || em == null || sm >= em) fallback else a to b
+            }
         }.getOrNull()
     }
 
@@ -2047,18 +2141,6 @@ class MainActivity : Activity() {
         val array = JSONArray()
         list.forEach { array.put(JSONArray(listOf(it.first, it.second))) }
         return array.toString()
-    }
-
-    private fun sectionRange(section: String, bells: List<Pair<String, String>>): Pair<String, String>? {
-        val sectionText = section.substringBefore('节').ifBlank { section }
-            .substringBefore('(').substringBefore('（')
-        val match = Regex("""(\d{1,2})(?:\s*[-~～至、,，]\s*(\d{1,2}))?""").find(sectionText)
-            ?: return null
-        val startNo = match.groupValues[1].toIntOrNull() ?: return null
-        val endNo = match.groupValues[2].toIntOrNull() ?: startNo
-        val first = bells.getOrNull(startNo - 1) ?: return null
-        val last = bells.getOrNull(endNo - 1) ?: first
-        return first.first to last.second
     }
 
     private fun showBellTimeDialog(current: List<Pair<String, String>>) {
@@ -2092,7 +2174,7 @@ class MainActivity : Activity() {
         scroll.addView(list)
         val dialog = AlertDialog.Builder(this)
             .setTitle("逐节填写开始/结束时间")
-            .setMessage("教务课表页能识别时已自动填入；这里可手动修正全部 12 节。")
+            .setMessage("第1–8节使用最新内置时间，第9–12节保留原默认；这里可手动修正全部12节。")
             .setView(scroll)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存", null)
@@ -2159,6 +2241,7 @@ class MainActivity : Activity() {
                 }
                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
                 settingsPrefs.edit().putString("cal_start_${semester.key}", fmt.format(monday.time)).apply()
+                selectedTimetableWeek = null
                 renderTimetable()
             }
             .show()
@@ -2195,6 +2278,7 @@ class MainActivity : Activity() {
             settingsPrefs.edit().putString("cal_start_$term", fmt.format(Date(monday))).apply()
             Toast.makeText(this, "已导入校历：第1周从 ${fmt.format(Date(monday))} 开始", Toast.LENGTH_LONG).show()
             calendarImportTerm = null
+            selectedTimetableWeek = null
             if (currentTab == "timetable") renderTimetable()
         } catch (e: Exception) {
             Toast.makeText(this, "读取校历失败：${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
@@ -2769,7 +2853,14 @@ class MainActivity : Activity() {
         }
         val logText = synchronized(debugLog) { debugLog.joinToString("\n") }
         card(inner, "调试日志", logText.ifEmpty { "暂无" })
-        card(inner, "关于", "飞院教务 v1.0.4 · 本地运行 · 账号密码 Keystore 加密存本机")
+        card(inner, "关于", "飞院教务 v1.0.5 · 本地运行 · 账号密码 Keystore 加密存本机")
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (currentTab == "timetable" && !formOpen && closeWebBtn.visibility != View.VISIBLE) {
+            contentArea.post { if (currentTab == "timetable" && !formOpen && closeWebBtn.visibility != View.VISIBLE) renderTimetable() }
+        }
     }
 
     override fun onBackPressed() {

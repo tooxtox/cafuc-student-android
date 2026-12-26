@@ -1,9 +1,17 @@
 pluginManagement {
-    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    repositories {
+        def localArtifacts = System.getenv('CAFUC_LOCAL_MAVEN')
+        if (localArtifacts) maven { url = uri(localArtifacts) }
+        google(); mavenCentral(); gradlePluginPortal()
+    }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        def localArtifacts = System.getenv('CAFUC_LOCAL_MAVEN')
+        if (localArtifacts) maven { url = uri(localArtifacts) }
+        google(); mavenCentral()
+    }
 }
 rootProject.name = "CafucPortal"
 include ':app'

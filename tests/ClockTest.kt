@@ -71,26 +71,26 @@ fun main() {
     check(summary.categories[0].name == "必修课" && summary.categories[0].required == 110.0)
     check(summary.categories[1].earned == 30.5)
 
-    // 真机学业页结构：分类行的「要求学分」在「获得学分」前面，不能再读反。
-    val realStudyText = ("当前所有课程 平均学分绩点（GPA）： 3.09   已获得学分：66.0\n" +
-        "计划总课程 106 门 通过 30 门，未通过 0 门 ；未修 67 门； 在读 9 门！\n" +
-        "通识课程 要求学分:1.0 获得学分:46.5  未获得学分:0.0 并且\n" +
-        "基础通识类 要求学分:1.0 获得学分:24.5  未获得学分:0.0 并且\n" +
-        "军事理论与体育 要求学分:7.0 获得学分:4.0  未获得学分:3.0\n" +
-        "专业基础课程 要求学分:11.0 获得学分:6.5  未获得学分:4.5"
+    // 脱敏虚构学业页样例：分类行的「要求学分」在「获得学分」前面，不能再读反。
+    val realStudyText = ("当前所有课程 平均学分绩点（GPA）： 2.87   已获得学分：48.5\n" +
+        "计划总课程 96 门 通过 22 门，未通过 1 门 ；未修 64 门； 在读 9 门！\n" +
+        "通识课程 要求学分:2.0 获得学分:30.5  未获得学分:0.0 并且\n" +
+        "基础通识类 要求学分:2.0 获得学分:18.5  未获得学分:0.0 并且\n" +
+        "军事理论与体育 要求学分:6.0 获得学分:3.5  未获得学分:2.5\n" +
+        "专业基础课程 要求学分:12.0 获得学分:5.5  未获得学分:6.5"
     ).replace(" ", "\u00A0")
     val real = AcademicParsers.parseStudy(listOf(
         listOf("修读状态", "课程名称", "学分", "课程类别")
     ), realStudyText)
-    check(real.gpa == 3.09)
-    check(real.earnedTotal == 66.0)
+    check(real.gpa == 2.87)
+    check(real.earnedTotal == 48.5)
     check(real.requiredTotal == null)
-    check(real.plannedCourses == 106 && real.passedCourses == 30 && real.failedCourses == 0)
-    check(real.unstudiedCourses == 67 && real.studyingCourses == 9)
+    check(real.plannedCourses == 96 && real.passedCourses == 22 && real.failedCourses == 1)
+    check(real.unstudiedCourses == 64 && real.studyingCourses == 9)
     check(real.categories.size == 4)
     check(real.categories[0].name == "通识课程")
-    check(real.categories[0].required == 1.0 && real.categories[0].earned == 46.5)
-    check(real.categories[2].required == 7.0 && real.categories[2].earned == 4.0)
+    check(real.categories[0].required == 2.0 && real.categories[0].earned == 30.5)
+    check(real.categories[2].required == 6.0 && real.categories[2].earned == 3.5)
 
     // 夏令时不引入 24 小时误差。
     TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
